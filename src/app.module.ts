@@ -13,6 +13,7 @@ import { GalleriesModule } from './galleries/galleries.module';
 import { StorySectionsModule } from './story-sections/story-sections.module';
 import { WhyChooseUsModule } from './why-choose-us/why-choose-us.module';
 import { PromotionsModule } from './promotions/promotions.module';
+import { AboutUsModule } from './about-us/about-us.module';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { PromotionsModule } from './promotions/promotions.module';
     StorySectionsModule,
     WhyChooseUsModule,
     PromotionsModule,
+    AboutUsModule
   ],
 })
 export class AppModule {}
