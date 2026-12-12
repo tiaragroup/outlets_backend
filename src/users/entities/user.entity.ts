@@ -35,6 +35,23 @@ export class User {
   @Column({ name: 'is_active', default: true })
   isActive: boolean;
 
+  @Column({
+    name: 'reset_password_token',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+    select: false,
+  })
+  resetPasswordToken: string | null;
+
+  @Column({
+    name: 'reset_password_expires_at',
+    type: 'timestamptz',
+    nullable: true,
+    select: false,
+  })
+  resetPasswordExpiresAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
