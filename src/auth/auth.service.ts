@@ -112,7 +112,9 @@ export class AuthService {
       new Date(Date.now() + RESET_TOKEN_TTL_MS),
     );
 
-    const link = `${process.env.FRONTEND_URL}/signin/${dto.outletSlug}/reset-password?token=${token}`;
+    // FRONTEND_URL is the CORS origin and can be "*", so links need their own setting.
+    const dashboardUrl = process.env.DASHBOARD_URL || process.env.FRONTEND_URL;
+    const link = `${dashboardUrl}/signin/${dto.outletSlug}/reset-password?token=${token}`;
 
     try {
       await this.mailer.sendMail({
