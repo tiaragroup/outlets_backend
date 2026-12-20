@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { ModuleWhyChooseUsSection } from './entities/module-why-choose-us-section.entity';
 import { ModuleWhyChooseUsFeature } from './entities/module-why-choose-us-feature.entity';
 import { OutletModule } from '../menu/entities/module.entity';
@@ -14,16 +14,18 @@ import {
 } from './dto/create-why-choose-us-section.dto';
 import { UpdateWhyChooseUsSectionDto } from './dto/update-why-choose-us-section.dto';
 import { TranslationsService } from '../menu/services/translations.service';
-import { TranslationModelType } from '../menu/entities/translation.entity';
+import {
+  Translation,
+  TranslationModelType,
+} from '../menu/entities/translation.entity';
 
 @Injectable()
 export class WhyChooseUsService {
   constructor(
+    private readonly dataSource: DataSource,
+
     @InjectRepository(ModuleWhyChooseUsSection)
     private readonly whyChooseUsSectionRepository: Repository<ModuleWhyChooseUsSection>,
-
-    @InjectRepository(ModuleWhyChooseUsFeature)
-    private readonly whyChooseUsFeatureRepository: Repository<ModuleWhyChooseUsFeature>,
 
     @InjectRepository(OutletModule)
     private readonly moduleRepository: Repository<OutletModule>,
@@ -41,18 +43,24 @@ export class WhyChooseUsService {
       isActive: dto.isActive ?? true,
     });
 
-    const saved =
-      await this.whyChooseUsSectionRepository.save(whyChooseUsSection);
+    const id = await this.dataSource.transaction(async (manager) => {
+      const saved = await manager
+        .getRepository(ModuleWhyChooseUsSection)
+        .save(whyChooseUsSection);
 
-    await this.translationsService.upsertTranslations(
-      TranslationModelType.MODULE_WHY_CHOOSE_US_SECTION,
-      saved.id,
-      dto.translations || {},
-    );
+      await this.translationsService.upsertTranslationsWithManager(
+        manager,
+        TranslationModelType.MODULE_WHY_CHOOSE_US_SECTION,
+        saved.id,
+        dto.translations || {},
+      );
 
-    await this.replaceFeatures(saved.id, dto.features);
+      await this.replaceFeatures(manager, saved.id, dto.features);
 
-    return this.findOne(saved.id);
+      return saved.id;
+    });
+
+    return this.findOne(id);
   }
 
   async findAll(lang?: string, moduleSlug?: string, moduleId?: number) {
@@ -123,22 +131,25 @@ export class WhyChooseUsService {
         ? await this.resolveModuleId(dto.moduleId, dto.moduleSlug)
         : whyChooseUsSection.moduleId;
 
-    await this.whyChooseUsSectionRepository.update(id, {
-      moduleId,
-      slug: dto.slug ?? whyChooseUsSection.slug,
-      priority: dto.priority ?? whyChooseUsSection.priority,
-      isActive: dto.isActive ?? whyChooseUsSection.isActive,
+    await this.dataSource.transaction(async (manager) => {
+      await manager.getRepository(ModuleWhyChooseUsSection).update(id, {
+        moduleId,
+        slug: dto.slug ?? whyChooseUsSection.slug,
+        priority: dto.priority ?? whyChooseUsSection.priority,
+        isActive: dto.isActive ?? whyChooseUsSection.isActive,
+      });
+
+      await this.translationsService.upsertTranslationsWithManager(
+        manager,
+        TranslationModelType.MODULE_WHY_CHOOSE_US_SECTION,
+        id,
+        dto.translations || {},
+      );
+
+      if (Object.prototype.hasOwnProperty.call(dto, 'features')) {
+        await this.replaceFeatures(manager, id, dto.features);
+      }
     });
-
-    await this.translationsService.upsertTranslations(
-      TranslationModelType.MODULE_WHY_CHOOSE_US_SECTION,
-      id,
-      dto.translations || {},
-    );
-
-    if (Object.prototype.hasOwnProperty.call(dto, 'features')) {
-      await this.replaceFeatures(id, dto.features);
-    }
 
     return this.findOne(id);
   }
@@ -155,7 +166,10 @@ export class WhyChooseUsService {
       throw new NotFoundException('Why choose us section not found');
     }
 
-    await this.deleteFeatures(whyChooseUsSection.features || []);
+    await this.deleteFeatures(
+      this.dataSource.manager,
+      whyChooseUsSection.features || [],
+    );
 
     await this.whyChooseUsSectionRepository.delete(id);
 
@@ -175,6 +189,7 @@ export class WhyChooseUsService {
    * Passing undefined keeps the existing features.
    */
   private async replaceFeatures(
+    manager: EntityManager,
     whyChooseUsSectionId: number,
     features?: WhyChooseUsFeatureDto[],
   ) {
@@ -182,15 +197,17 @@ export class WhyChooseUsService {
       return;
     }
 
-    const existingFeatures = await this.whyChooseUsFeatureRepository.find({
+    const featureRepo = manager.getRepository(ModuleWhyChooseUsFeature);
+
+    const existingFeatures = await featureRepo.find({
       where: { whyChooseUsSectionId },
     });
 
-    await this.deleteFeatures(existingFeatures);
+    await this.deleteFeatures(manager, existingFeatures);
 
     for (const [index, feature] of features.entries()) {
-      const saved = await this.whyChooseUsFeatureRepository.save(
-        this.whyChooseUsFeatureRepository.create({
+      const saved = await featureRepo.save(
+        featureRepo.create({
           whyChooseUsSectionId,
           slug: feature.slug,
           icon: feature.icon ?? null,
@@ -199,7 +216,8 @@ export class WhyChooseUsService {
         }),
       );
 
-      await this.translationsService.upsertTranslations(
+      await this.translationsService.upsertTranslationsWithManager(
+        manager,
         TranslationModelType.MODULE_WHY_CHOOSE_US_FEATURE,
         saved.id,
         feature.translations || {},
@@ -207,19 +225,24 @@ export class WhyChooseUsService {
     }
   }
 
-  private async deleteFeatures(features: ModuleWhyChooseUsFeature[]) {
+  private async deleteFeatures(
+    manager: EntityManager,
+    features: ModuleWhyChooseUsFeature[],
+  ) {
     if (!features.length) {
       return;
     }
 
     const featureIds = features.map((feature) => feature.id);
 
-    await this.whyChooseUsFeatureRepository.delete({ id: In(featureIds) });
+    await manager
+      .getRepository(ModuleWhyChooseUsFeature)
+      .delete({ id: In(featureIds) });
 
-    await this.translationsService.deleteByModelIds(
-      TranslationModelType.MODULE_WHY_CHOOSE_US_FEATURE,
-      featureIds,
-    );
+    await manager.getRepository(Translation).delete({
+      modelType: TranslationModelType.MODULE_WHY_CHOOSE_US_FEATURE,
+      modelId: In(featureIds),
+    });
   }
 
   private async resolveModuleId(

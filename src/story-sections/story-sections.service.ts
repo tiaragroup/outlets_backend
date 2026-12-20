@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { ModuleStorySection } from './entities/module-story-section.entity';
 import { ModuleStoryStat } from './entities/module-story-stat.entity';
 import { OutletModule } from '../menu/entities/module.entity';
@@ -14,16 +14,18 @@ import {
 } from './dto/create-story-section.dto';
 import { UpdateStorySectionDto } from './dto/update-story-section.dto';
 import { TranslationsService } from '../menu/services/translations.service';
-import { TranslationModelType } from '../menu/entities/translation.entity';
+import {
+  Translation,
+  TranslationModelType,
+} from '../menu/entities/translation.entity';
 
 @Injectable()
 export class StorySectionsService {
   constructor(
+    private readonly dataSource: DataSource,
+
     @InjectRepository(ModuleStorySection)
     private readonly storySectionRepository: Repository<ModuleStorySection>,
-
-    @InjectRepository(ModuleStoryStat)
-    private readonly storyStatRepository: Repository<ModuleStoryStat>,
 
     @InjectRepository(OutletModule)
     private readonly moduleRepository: Repository<OutletModule>,
@@ -43,17 +45,24 @@ export class StorySectionsService {
       isActive: dto.isActive ?? true,
     });
 
-    const saved = await this.storySectionRepository.save(storySection);
+    const id = await this.dataSource.transaction(async (manager) => {
+      const saved = await manager
+        .getRepository(ModuleStorySection)
+        .save(storySection);
 
-    await this.translationsService.upsertTranslations(
-      TranslationModelType.MODULE_STORY_SECTION,
-      saved.id,
-      dto.translations || {},
-    );
+      await this.translationsService.upsertTranslationsWithManager(
+        manager,
+        TranslationModelType.MODULE_STORY_SECTION,
+        saved.id,
+        dto.translations || {},
+      );
 
-    await this.replaceStats(saved.id, dto.stats);
+      await this.replaceStats(manager, saved.id, dto.stats);
 
-    return this.findOne(saved.id);
+      return saved.id;
+    });
+
+    return this.findOne(id);
   }
 
   async findAll(lang?: string, moduleSlug?: string, moduleId?: number) {
@@ -131,29 +140,32 @@ export class StorySectionsService {
       'mobileImage',
     );
 
-    await this.storySectionRepository.update(id, {
-      moduleId,
-      slug: dto.slug ?? storySection.slug,
+    await this.dataSource.transaction(async (manager) => {
+      await manager.getRepository(ModuleStorySection).update(id, {
+        moduleId,
+        slug: dto.slug ?? storySection.slug,
 
-      image: hasImageField ? dto.image ?? null : storySection.image,
+        image: hasImageField ? (dto.image ?? null) : storySection.image,
 
-      mobileImage: hasMobileImageField
-        ? dto.mobileImage ?? null
-        : storySection.mobileImage,
+        mobileImage: hasMobileImageField
+          ? (dto.mobileImage ?? null)
+          : storySection.mobileImage,
 
-      priority: dto.priority ?? storySection.priority,
-      isActive: dto.isActive ?? storySection.isActive,
+        priority: dto.priority ?? storySection.priority,
+        isActive: dto.isActive ?? storySection.isActive,
+      });
+
+      await this.translationsService.upsertTranslationsWithManager(
+        manager,
+        TranslationModelType.MODULE_STORY_SECTION,
+        id,
+        dto.translations || {},
+      );
+
+      if (Object.prototype.hasOwnProperty.call(dto, 'stats')) {
+        await this.replaceStats(manager, id, dto.stats);
+      }
     });
-
-    await this.translationsService.upsertTranslations(
-      TranslationModelType.MODULE_STORY_SECTION,
-      id,
-      dto.translations || {},
-    );
-
-    if (Object.prototype.hasOwnProperty.call(dto, 'stats')) {
-      await this.replaceStats(id, dto.stats);
-    }
 
     return this.findOne(id);
   }
@@ -170,7 +182,7 @@ export class StorySectionsService {
       throw new NotFoundException('Story section not found');
     }
 
-    await this.deleteStats(storySection.stats || []);
+    await this.deleteStats(this.dataSource.manager, storySection.stats || []);
 
     await this.storySectionRepository.delete(id);
 
@@ -189,20 +201,26 @@ export class StorySectionsService {
    * Replaces the whole stats list of a story section.
    * Passing undefined keeps the existing stats.
    */
-  private async replaceStats(storySectionId: number, stats?: StoryStatDto[]) {
+  private async replaceStats(
+    manager: EntityManager,
+    storySectionId: number,
+    stats?: StoryStatDto[],
+  ) {
     if (!stats) {
       return;
     }
 
-    const existingStats = await this.storyStatRepository.find({
+    const statRepo = manager.getRepository(ModuleStoryStat);
+
+    const existingStats = await statRepo.find({
       where: { storySectionId },
     });
 
-    await this.deleteStats(existingStats);
+    await this.deleteStats(manager, existingStats);
 
     for (const [index, stat] of stats.entries()) {
-      const saved = await this.storyStatRepository.save(
-        this.storyStatRepository.create({
+      const saved = await statRepo.save(
+        statRepo.create({
           storySectionId,
           slug: stat.slug,
           icon: stat.icon ?? null,
@@ -211,7 +229,8 @@ export class StorySectionsService {
         }),
       );
 
-      await this.translationsService.upsertTranslations(
+      await this.translationsService.upsertTranslationsWithManager(
+        manager,
         TranslationModelType.MODULE_STORY_STAT,
         saved.id,
         stat.translations || {},
@@ -219,19 +238,19 @@ export class StorySectionsService {
     }
   }
 
-  private async deleteStats(stats: ModuleStoryStat[]) {
+  private async deleteStats(manager: EntityManager, stats: ModuleStoryStat[]) {
     if (!stats.length) {
       return;
     }
 
     const statIds = stats.map((stat) => stat.id);
 
-    await this.storyStatRepository.delete({ id: In(statIds) });
+    await manager.getRepository(ModuleStoryStat).delete({ id: In(statIds) });
 
-    await this.translationsService.deleteByModelIds(
-      TranslationModelType.MODULE_STORY_STAT,
-      statIds,
-    );
+    await manager.getRepository(Translation).delete({
+      modelType: TranslationModelType.MODULE_STORY_STAT,
+      modelId: In(statIds),
+    });
   }
 
   private async resolveModuleId(
@@ -265,10 +284,7 @@ export class StorySectionsService {
     throw new BadRequestException('moduleId or moduleSlug is required');
   }
 
-  private async formatMany(
-    storySections: ModuleStorySection[],
-    lang?: string,
-  ) {
+  private async formatMany(storySections: ModuleStorySection[], lang?: string) {
     const sectionIds = storySections.map((item) => item.id);
 
     const statIds = storySections.flatMap((item) =>
