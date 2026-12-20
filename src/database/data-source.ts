@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { DataSource } from 'typeorm';
 import { User } from '../users/entities/user.entity';
+import { Role } from '../users/entities/role.entity';
 
 const isSsl = process.env.DB_SSL === 'true';
 
@@ -12,7 +13,7 @@ export default new DataSource({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
 
-  entities: [User],
+  entities: [User, Role],
   migrations: ['src/database/migrations/*.ts'],
 
   synchronize: false,

@@ -1,18 +1,15 @@
 import {
   Body,
   Controller,
-  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   Post,
   Query,
-  Req,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { UserRole } from '../users/entities/user.entity';
 import { AboutUsService } from './about-us.service';
 import {
   AboutUsQueryDto,
@@ -42,14 +39,7 @@ export class AboutUsController {
   saveByModuleSlug(
     @Param('moduleSlug') moduleSlug: string,
     @Body() dto: SaveAboutUsDto,
-    @Req() req: { user: { role: string } },
   ) {
-    if (req.user.role !== UserRole.ADMIN) {
-      throw new ForbiddenException(
-        'Only admins can update About Us',
-      );
-    }
-
     return this.aboutUsService.saveByModuleSlug(
       moduleSlug,
       dto,

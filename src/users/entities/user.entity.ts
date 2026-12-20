@@ -30,7 +30,7 @@ export class User {
     length: 50,
     default: UserRole.USER,
   })
-  role: UserRole;
+  role: string;
 
   @Column({ name: 'is_active', default: true })
   isActive: boolean;
